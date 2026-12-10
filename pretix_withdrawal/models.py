@@ -260,7 +260,9 @@ class Withdrawal(LoggedModel):
         tpl_html = get_template("pretixbase/email/notification.html")
 
         body_html = tpl_html.render(ctx)
-        inliner = css_inline.CSSInliner(keep_style_tags=False, load_remote_stylesheets=False)
+        inliner = css_inline.CSSInliner(
+            keep_style_tags=False, load_remote_stylesheets=False
+        )
         body_html = inliner.inline(body_html)
 
         tpl_plain = get_template("pretixbase/email/notification.txt")
