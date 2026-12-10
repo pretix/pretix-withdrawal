@@ -1,6 +1,5 @@
 from datetime import datetime
 from django.contrib import messages
-from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 from django.shortcuts import get_object_or_404, redirect
@@ -177,6 +176,21 @@ class WithdrawalListViewAbstract(PaginationMixin, ListView):
 
 
 class OrganizerWithdrawalPermissionMixin:
+    def filter_qs_on_permissions(self, qs):
+        return qs.filter(
+            Q(
+                event__organizer_id__in=self.request.user.teams.filter(
+                    TeamQuerySet.event_permission_q("event.orders:read"),
+                    all_events=True,
+                ).values_list("organizer", flat=True)
+            )
+            | Q(
+                event_id__in=self.request.user.teams.filter(
+                    TeamQuerySet.event_permission_q("event.orders:read"),
+                ).values_list("limit_events__id", flat=True)
+            )
+        )
+
     @cached_property
     def events_without_permission_exist(self):
         if self.request.user.has_active_staff_session(self.request.session.session_key):
@@ -216,21 +230,9 @@ class OrganizerWithdrawalListView(
         )
 
         if self.events_without_permission_exist:
-            # user does not have access to all events: limit withdrawals to events
-            # the user can event.orders:read only. Do not show unassigned withdrawals!
-            qs = qs.filter(
-                Q(
-                    event__organizer_id__in=self.request.user.teams.filter(
-                        TeamQuerySet.event_permission_q("event.orders:read"),
-                        all_events=True,
-                    ).values_list("organizer", flat=True)
-                )
-                | Q(
-                    event_id__in=self.request.user.teams.filter(
-                        TeamQuerySet.event_permission_q("event.orders:read"),
-                    ).values_list("limit_events__id", flat=True)
-                )
-            )
+            # the user does not have access to all events => limit withdrawals to events
+            # the user has permission 'event.orders:read' for. Do not show unassigned withdrawals!
+            qs = self.filter_qs_on_permissions(qs)
 
         if self.filter_form.is_valid():
             qs = self.filter_form.filter_qs(qs)
@@ -308,16 +310,17 @@ class OrganizerWithdrawalDetailView(
     WithdrawalDetailViewAbstract,
 ):
     def get_object(self, queryset=None):
+        qs = self.request.organizer.withdrawals.all().select_related("order", "event")
+
+        if self.events_without_permission_exist:
+            # the user does not have access to all events => limit withdrawals to events
+            # the user has permission 'event.orders:read' for. Do not show unassigned withdrawals!
+            qs = self.filter_qs_on_permissions(qs)
+
         withdrawal = get_object_or_404(
-            Withdrawal.objects.select_related("order", "event"),
-            organizer=self.request.organizer,
+            qs,
             pk=self.kwargs.get("pk"),
         )
-        if not withdrawal.event and self.events_without_permission_exist:
-            # only allow users with access to all events to access withdrawals that are not assigned to an event
-            raise PermissionDenied(
-                _("You do not have permission to view this content.")
-            )
         return withdrawal
 
     def get_context_data(self, **kwargs):
